@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+concurrency:
+  group: terra-pages
+  cancel-in-progress: true
 permissions:
   contents: read
   pages: write
@@ -29,7 +32,7 @@ jobs:
           cp index.html real.html dist/
           python - <<'PY'
           import json, urllib.request
-          steps=[]
+          steps=[dict(action='download_url',url='https://tevy.dev/models/'+name+'/v1/lod1.glb',name=name+'.glb',optional=True) for name in ('casual-walker','family-sedan','business-jet','quad-rotor-recon-drone')]
           for asset in ('asphalt_02','leafy_grass','dirty_concrete'):
               try:
                   req=urllib.request.Request('https://api.polyhaven.com/files/'+asset,headers={'User-Agent':'TERRA-3D (open-source world explorer)'})
@@ -70,6 +73,7 @@ jobs:
               page.wait_for_function('window.terraStarted === true',timeout=90000)
               page.wait_for_timeout(12000)
               print('INITIAL:',page.locator('#status').inner_text())
+              print('VEHICLE ASSETS:',page.evaluate('window.terraAssetCount || 0'))
               for mode in ('walk','car','drone','flight'):
                   page.locator('[data-mode='+mode+']').click()
                   page.keyboard.down('w')
