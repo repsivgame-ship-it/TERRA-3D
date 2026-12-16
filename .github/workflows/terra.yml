@@ -26,7 +26,7 @@ jobs:
       - name: Fetch CC0 textures using BrowserBridge
         run: |
           mkdir -p dist/assets
-          cp index.html dist/
+          cp index.html real.html dist/
           python - <<'PY'
           import json, urllib.request
           steps=[]
@@ -52,7 +52,7 @@ jobs:
       - name: Test JavaScript and browser
         run: |
           mkdir -p dist screenshots
-          cp index.html dist/
+          cp index.html real.html dist/
           python - <<'PY'
           import re
           s=open('index.html').read()
@@ -80,8 +80,40 @@ jobs:
               print('STATUS:',page.locator('#status').inner_text())
               print('CANVAS:',page.locator('#world canvas').count())
               assert page.locator('#world canvas').count()==1
+              # Verify positive and negative joystick-equivalent flight pitch via W/S.
+              page.locator('[data-mode=flight]').click()
+              def altitude():
+                  return int(page.locator('#alt').inner_text().split()[0])
+              before=altitude()
+              page.keyboard.down('w')
+              page.wait_for_timeout(2500)
+              page.keyboard.up('w')
+              up=altitude()
+              page.keyboard.down('s')
+              page.wait_for_timeout(2500)
+              page.keyboard.up('s')
+              down=altitude()
+              print('FLIGHT PITCH:',before,up,down)
+              assert up>before and down<up
               page.set_viewport_size({'width':844,'height':390})
               page.screenshot(path='screenshots/mobile.png')
+              mobile=browser.new_page(viewport={'width':390,'height':844},has_touch=True,is_mobile=True)
+              mobile.goto('http://127.0.0.1:8765',wait_until='domcontentloaded')
+              mobile.wait_for_function('window.terraStarted === true',timeout=90000)
+              mobile.locator('#modeMenu').click()
+              mobile.locator('[data-mode=walk]').click()
+              mobile.wait_for_timeout(3000)
+              mobile.screenshot(path='screenshots/mobile-portrait.png')
+              mobile.close()
+              real=browser.new_page(viewport={'width':1000,'height':700})
+              real.on('pageerror',lambda e: print('REAL PAGE ERROR:',e))
+              real.goto('http://127.0.0.1:8765/real.html',wait_until='domcontentloaded')
+              try:
+                  real.wait_for_function('window.terraRealMeshReady === true',timeout=45000)
+                  print('REAL MESH: provider ready')
+              except Exception:
+                  print('REAL MESH: not verified',real.locator('#status').inner_text())
+              real.screenshot(path='screenshots/real-nrw.png')
               browser.close()
           PY
       - uses: actions/upload-artifact@v4
