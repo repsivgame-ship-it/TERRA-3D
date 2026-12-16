@@ -1,0 +1,105 @@
+name: TERRA build and browser test
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: repsivgame-ship-it/BrowserBridge
+          path: .browserbridge
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -r .browserbridge/requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Fetch CC0 textures using BrowserBridge
+        run: |
+          mkdir -p dist/assets
+          cp index.html dist/
+          python - <<'PY'
+          import json, urllib.request
+          steps=[]
+          for asset in ('asphalt_02','leafy_grass','dirty_concrete'):
+              try:
+                  req=urllib.request.Request('https://api.polyhaven.com/files/'+asset,headers={'User-Agent':'TERRA-3D (open-source world explorer)'})
+                  data=json.load(urllib.request.urlopen(req,timeout=25))
+                  for key in ('diff','nor_gl'):
+                      files=data.get(key,{}).get('1k',{})
+                      f=files.get('jpg') or files.get('png')
+                      if f:
+                          ext='png' if f['url'].endswith('.png') else 'jpg'
+                          steps.append(dict(action='download_url',url=f['url'],name=asset+'_'+key+'.'+ext,optional=True))
+              except Exception as e:
+                  print(asset,e)
+          if not steps:
+              raise SystemExit('No asset URLs retrieved')
+          json.dump(dict(id='terra-textures',steps=steps),open('asset-job.json','w'))
+          PY
+          python .browserbridge/bridge.py --job asset-job.json --out asset-result
+          find asset-result/files -type f -exec cp {} dist/assets/ \; || true
+        continue-on-error: true
+      - name: Test JavaScript and browser
+        run: |
+          mkdir -p dist screenshots
+          cp index.html dist/
+          python - <<'PY'
+          import re
+          s=open('index.html').read()
+          open('/tmp/terra.mjs','w').write(re.search(r'<script type="module">(.*?)</script>',s,re.S).group(1))
+          PY
+          node --check /tmp/terra.mjs
+          python -m http.server 8765 --directory dist >/tmp/terra-http.log 2>&1 &
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser=p.chromium.launch(args=['--enable-webgl','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'])
+              page=browser.new_page(viewport={'width':1280,'height':800},accept_downloads=True)
+              page.on('pageerror',lambda e: print('PAGE ERROR:',e))
+              page.goto('http://127.0.0.1:8765',wait_until='domcontentloaded')
+              page.wait_for_function('window.terraStarted === true',timeout=90000)
+              page.wait_for_timeout(12000)
+              for mode in ('walk','car','drone','flight'):
+                  page.locator('[data-mode='+mode+']').click()
+                  page.keyboard.down('w')
+                  page.wait_for_timeout(1600)
+                  page.keyboard.up('w')
+                  page.screenshot(path='screenshots/'+mode+'.png')
+              print('STATUS:',page.locator('#status').inner_text())
+              print('CANVAS:',page.locator('#world canvas').count())
+              assert page.locator('#world canvas').count()==1
+              browser.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terra-browser-test
+          path: screenshots/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terra-site
+          path: dist/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
